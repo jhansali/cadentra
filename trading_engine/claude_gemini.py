@@ -18,7 +18,7 @@ from .forex_margin import OANDA_US_RATES, margin_fill
 from .gemini_ibs import DAY, MARKETS, evaluate, jpy_closes, load_bars, read_rows, record_csv, replay
 
 
-SHORTS = {rule.tag: rule for rule in RULES if rule.side < 0}
+SHORTS = {rule.tag: rule for rule in RULES}
 
 
 def claude_schedule(signals, first, last):

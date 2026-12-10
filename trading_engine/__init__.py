@@ -1,1 +1,1 @@
-"""Deterministic equity research backend."""
+"""Cadentra’s deterministic paper-trading backend."""

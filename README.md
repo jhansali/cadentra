@@ -1,5 +1,14 @@
 # Cadentra
 
+Cadentra runs the 60-day priority hybrid for Claude's forex shorts and Gemini's daily strategy.
+Install Python dependencies with `python3.12 -m pip install -r requirements.txt`.
+See the [hybrid paper trial guide](docs/HYBRID_FORWARD_TEST.md) for account checks, market data and launch.
+
+## Archived equity research
+
+The commands below refer to the equity research code preserved in Git at `c0bb072`.
+The downloaded data, run outputs, and reports remain available locally.
+
 The first milestone is the S0 fixed-target momentum backtest. It runs offline against historical quotes downloaded with read-only Alpaca requests. Paper execution follows the backtest milestone. See [handoff.md](handoff.md) for the rollout and scope.
 
 The December 1–7 bidirectional scalping research has separate commands and results. [Historical SIP data](docs/HISTORICAL_DATA.md) · [Backtest methodology](docs/BACKTESTING_METHODOLOGY.md) · [Measured results](reports/BACKTEST_RESULTS.md)

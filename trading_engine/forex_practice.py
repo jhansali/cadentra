@@ -9,17 +9,20 @@ from pathlib import Path
 import re
 import sys
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import duckdb
 
-from .alpaca_history import NoRedirect
 from .forex_clock import COMMISSION, DATA_ROOT, RULES, load, opportunities, paper_return_bps
 
 PRACTICE_HOST = "https://api-fxpractice.oanda.com"
 ACCOUNT_KEYS = ("OANDA_PRACTICE_ACCOUNT_ID", "OANDA_PRACTICE_TOKEN")
 INSTRUMENTS = {"USD_JPY", "EUR_USD"}
-SHORT_RULES = tuple(rule for rule in RULES if rule.side == -1)
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def practice_credentials(path):
@@ -78,7 +81,7 @@ def seed(history):
     through = min(datetime.fromisoformat(values["last_utc"]) for values in audit.values())
     cutoff = int(through.timestamp()) * 1000
     rules = {}
-    for rule in SHORT_RULES:
+    for rule in RULES:
         book = deque(({
             "date": signal["day"], "closed_bar_utc_ms": signal["exit_bar_ms"],
             "net_bps": paper_return_bps(signal, rule.pair),

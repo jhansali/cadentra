@@ -6,8 +6,7 @@ from urllib.request import Request, build_opener
 
 import numpy as np
 
-from .alpaca_history import NoRedirect
-from .forex_practice import PRACTICE_HOST, practice_credentials
+from .forex_practice import PRACTICE_HOST, NoRedirect, practice_credentials
 
 
 class PracticeUnavailable(RuntimeError):
