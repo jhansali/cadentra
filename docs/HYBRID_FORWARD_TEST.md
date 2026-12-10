@@ -1,0 +1,48 @@
+# Two-week hybrid paper trial
+
+## Trial settings
+
+- Start with one shared $3,000 simulated account. Credit $2,000 of simulated cash on the first calendar day of each month after launch if it falls inside the trial.
+- Start the 14-calendar-day clock at a recorded prospective UTC timestamp after the account and feeds pass preflight. Use historical data to warm the two strategy histories and the 60-day ranking through that timestamp.
+- Compare time-weighted returns over the 60 completed UTC days for Claude's shorts and one-position Gemini. Reserve Claude's scheduled window when it leads and its safety switch allows that window. Use first available on a tie or when Gemini leads.
+- One open position across the entire hybrid. A pending entry also owns the slot. Release it only after its entry is confirmed canceled or its open position is confirmed closed. A change in priority applies to the next entry.
+- Keep the sizing, safety switch, stops, timed exits, and modeled cost assumptions from the [60-day replay](../runs/claude-gemini-recent-priority/assumptions.json). Record broker practice charges and model costs in the execution log.
+
+## What to set up
+
+1. Use a dedicated USD OANDA v20 practice account for Claude's EUR/USD and USD/JPY shorts. Leave it free of other positions and orders. [OANDA demo account](https://help.oanda.com/us/en/faqs/open-demo-account.htm)
+2. From the OANDA demo Hub, open **Trading Tools → OANDA API → Generate**. Fill in `OANDA_PRACTICE_ACCOUNT_ID` and `OANDA_PRACTICE_TOKEN` in the local `.env.oanda` file. Copy the token when it appears and keep the values local. [OANDA API user guide](https://help.oanda.com/us/en/faqs/api-user-guide.htm)
+3. Check the practice account using the read-only command below. The virtual trade sizes for both strategies must come from the shared $3,000 ledger, even if the OANDA demo shows a different virtual cash balance.
+
+```sh
+cd /Users/jillhansalia/trading
+.venv/bin/python -m trading_engine.forex_practice check-account
+```
+
+## Forward runner
+
+The Python runner sends Claude's short orders only to OANDA practice. Gemini's US500, JP225 and XAUUSD fills use the bid and ask from a read-only JForex SDK demo session. The SDK runs headlessly with Java and Maven. Fill in `DUKASCOPY_DEMO_USER` and `DUKASCOPY_DEMO_PASSWORD` in `.env.dukascopy`. [OANDA practice URLs](https://developer.oanda.com/rest-live-v20/development-guide/) · [Dukascopy real-time SDK](https://wiki.dukascopy.com/en/development/get-started-api/use-jforex-sdk/sdk-client)
+
+The bridge and trial runner are separate long-running processes. From the repository root, start the bridge in its own Terminal if it is not already running.
+
+```sh
+caffeinate -i .venv/bin/python -m trading_engine.hybrid_forward feed
+```
+
+Run the combined preflight before launch. It checks the practice account, fresh bid and ask for all three Gemini instruments, and both ranking histories through the preceding UTC date.
+
+```sh
+.venv/bin/python -m trading_engine.hybrid_forward check
+```
+
+Once the check passes, launch the 14-day trial in a second Terminal. This command places **practice orders** for Claude at its next eligible windows.
+
+```sh
+caffeinate -i .venv/bin/python -m trading_engine.hybrid_forward run
+```
+
+Check the trial from a separate Terminal with `.venv/bin/python -m trading_engine.hybrid_forward status`. The SQLite ledger and bridge logs live in `runs/hybrid-forward/`. Keep the Mac running and network access available. To resume, reuse the same directory and run the interrupted command. A practice entry with an uncertain response retains the slot on restart. A Gemini position through a bridge interruption is closed at the next fresh bid and tagged as a connection-gap exit. Leave the dedicated practice account free of manual orders while the runner operates.
+
+For the initial history gap the runner uses the published Dukascopy archive if the SDK candle backfill is delayed. The installed fallback lives in `runs/hybrid-forward/history-tools`. To install the fallback in a fresh checkout, run `npm install --prefix runs/hybrid-forward/history-tools --ignore-scripts --save-exact dukascopy-node@1.52.0`.
+
+Gemini uses actionable demo quotes during the first two minutes of the UTC date for entries. Claude uses the first eligible fresh practice quote within 45 seconds of its scheduled entry and attaches a stop to each order. Late or incomplete inputs can result in a skipped trade. At the 14-day cutoff the runner stops opening positions and closes any remaining trade when it can confirm the exit. The broker practice fills and local simulated fills provide two different kinds of execution evidence.

@@ -1,0 +1,20 @@
+{
+  "capital": 3000, "size": 200, "max_positions": 10, "symbol_limit": 300,
+  "gross": 3000, "net": 2400, "sector": 900, "max_daily_loss": 30, "max_drawdown": 60,
+  "loss_streak": 8, "rejects_per_min": 10, "max_spread_bps": 8, "max_slip_bps": 5,
+  "max_vol_bps": 22, "max_age_ms": 1000, "kill": false, "day_trade_limit": 1000,
+  "reuse": true, "short_mode": "hypothetical_etb", "borrow_apr": 0,
+  "short_exclusions": [], "short_restrictions": {}, "fractional_long": true,
+  "target_bps": 10, "stop_bps": 10, "hold": 30, "timeout": 5, "offsets": [0,1],
+  "step": 5, "min_edge_bps": 0.25, "flow": 0.32, "trend": 2.5, "deviation": 1.6,
+  "regime_filter": true, "direction": 0, "strategies": ["A","B","C","D","E"],
+  "regime_allow": {"A":["sideways"], "B":["sideways"], "C":["bullish"], "D":["bearish"], "E":["bullish","bearish","sideways"]},
+  "search": [
+    {"target_bps":3,"stop_bps":5,"hold":5,"timeout":2,"size":100,"offsets":[0]},
+    {"target_bps":5,"stop_bps":10,"hold":15,"timeout":5,"size":200,"offsets":[0,1]},
+    {"target_bps":10,"stop_bps":10,"hold":30,"timeout":5,"size":200,"offsets":[0,1]},
+    {"target_bps":15,"stop_bps":15,"hold":60,"timeout":10,"size":300,"offsets":[0,1]},
+    {"target_bps":20,"stop_bps":20,"hold":120,"timeout":10,"size":300,"offsets":[0]},
+    {"target_bps":10,"stop_bps":15,"hold":300,"timeout":30,"size":200,"offsets":[0,1]}
+  ]
+}

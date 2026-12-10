@@ -1,0 +1,1 @@
+"""Deterministic equity research backend."""

@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+/data/
+/forex_data/
+/logs/
+/runs/
+/tools/jforex/target/
+.DS_Store
