@@ -1,4 +1,4 @@
-# Equity trading research
+# Cadentra
 
 The first milestone is the S0 fixed-target momentum backtest. It runs offline against historical quotes downloaded with read-only Alpaca requests. Paper execution follows the backtest milestone. See [handoff.md](handoff.md) for the rollout and scope.
 
@@ -70,7 +70,7 @@ The default `--s1-exit target-stop` starts a sell when the bid is at least +0.20
 
 ```sh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -o pipefail
   mkdir -p runs || exit 1
 
@@ -114,7 +114,7 @@ For a separate cost-gated replay, add `--cost-gate` and use fresh output and log
 
 ```zsh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -e
   set -o pipefail
   mkdir -p runs
@@ -144,7 +144,7 @@ The strategy uses the $100 fractional sizing, +0.20% target, −0.15% stop, and 
 
 ```zsh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -e
   set -o pipefail
   mkdir -p runs
@@ -180,7 +180,7 @@ Adding `--rebound-scan` starts checks 30 minutes after the open and repeats ever
 
 ```zsh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -e
   set -o pipefail
   mkdir -p runs
@@ -229,7 +229,7 @@ The command below adds only the twenty new symbols to each saved session. The ex
 
 ```zsh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -e
   set -o pipefail
   mkdir -p runs
@@ -277,7 +277,7 @@ VWAP is estimated by weighting Alpaca's SIP minute-bar VWAPs by published bar vo
 
 ```zsh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -e
   set -o pipefail
   mkdir -p runs
@@ -318,7 +318,7 @@ For a 40¢ stop comparison, add `--aapl-stop-per-share 0.40` to the research com
 
 ```zsh
 (
-  cd /Users/jillhansalia/trading || exit 1
+  cd /Users/jillhansalia/cadentra || exit 1
   set -e
   set -o pipefail
   mkdir -p runs

@@ -15,7 +15,7 @@
 3. Check the practice account using the read-only command below. The virtual trade sizes for both strategies must come from the shared $3,000 ledger, even if the OANDA demo shows a different virtual cash balance.
 
 ```sh
-cd /Users/jillhansalia/trading
+cd /Users/jillhansalia/cadentra
 .venv/bin/python -m trading_engine.forex_practice check-account
 ```
 

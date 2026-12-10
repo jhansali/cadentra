@@ -7,14 +7,14 @@
 - Gate each rule on the last 140 USD/JPY or 500 EUR/USD hypothetical signal outcomes. Score clock exits after spread and commission, including signals skipped by the gate. Each score becomes eligible only after its clock exit. Require the 12 preceding five-minute bars and at least 600 completed bars of history.
 - Start the trial at $1,500 virtual equity and add $1,500 virtual funds monthly. Original target sizes are approximately 7.19× equity for USD/JPY and 6.47× for EUR/USD. Use whole units and the lower of the account's current order limit and the 10 million unit replay limit. Check the account's available margin and prevent overlapping positions. For continuity with research, log the modeled $3.50 commission for the round trip per 100,000 units alongside actual demo charges.
 
-[Research replay](/Users/jillhansalia/trading/trading_engine/forex_clock.py) · [Research margin comparison](/Users/jillhansalia/trading/trading_engine/forex_margin.py)
+[Research replay](/Users/jillhansalia/cadentra/trading_engine/forex_clock.py) · [Research margin comparison](/Users/jillhansalia/cadentra/trading_engine/forex_margin.py)
 
 ## Account and history checks
 
 Use a dedicated USD OANDA v20 practice account. Generate its practice token in the OANDA Hub and set the empty values in `.env.oanda`. The file is covered by the repository's secret-file ignore rule. The current command checks the demo account and instrument limits through read-only requests.
 
 ```sh
-cd /Users/jillhansalia/trading
+cd /Users/jillhansalia/cadentra
 .venv/bin/python -m trading_engine.forex_practice check-account
 ```
 
