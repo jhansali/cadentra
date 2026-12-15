@@ -28,6 +28,7 @@ public final class DemoQuotes implements IStrategy {
     private final BufferedWriter output;
     private IHistory history;
     private LocalDate nextDay;
+    private boolean sessionEnded;
     private final ScheduledExecutorService backfill = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread thread = new Thread(r, "jforex-bar-history");
         thread.setDaemon(true);
@@ -40,6 +41,7 @@ public final class DemoQuotes implements IStrategy {
     }
 
     private synchronized void emit(String row) throws JFException {
+        if (sessionEnded) return;
         try {
             output.write(row);
             output.newLine();
@@ -49,7 +51,8 @@ public final class DemoQuotes implements IStrategy {
         }
     }
 
-    @Override public void onStart(IContext context) throws JFException {
+    @Override public synchronized void onStart(IContext context) throws JFException {
+        if (sessionEnded) return;
         history = context.getHistory();
         emit("session," + System.currentTimeMillis());
         backfill.scheduleWithFixedDelay(() -> {
@@ -101,11 +104,34 @@ public final class DemoQuotes implements IStrategy {
     @Override public void onMessage(IMessage m) { }
     @Override public void onAccount(IAccount a) { }
     @Override public void onStop() throws JFException {
-        backfill.shutdownNow();
-        emit("gap," + System.currentTimeMillis());
+        endSession();
     }
 
-    public static void main(String[] args) throws Exception {
+    private synchronized void endSession() throws JFException {
+        if (sessionEnded) return;
+        try {
+            emit("gap," + System.currentTimeMillis());
+        } finally {
+            sessionEnded = true;
+            backfill.shutdownNow();
+        }
+    }
+
+    public static void main(String[] args) {
+        int status = 1;
+        try {
+            run(args);
+            status = 0;
+        } catch (Exception error) {
+            System.err.println("JForex quote bridge stopped: " + error.getClass().getSimpleName());
+        } finally {
+            // Maven's exec:java shares this JVM. SDK threads can survive a
+            // server disconnect, so exit explicitly to let systemd restart it.
+            System.exit(status);
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         if (args.length != 2) throw new IllegalArgumentException("Expected feed path and history start date");
         String username = System.getenv("DUKASCOPY_DEMO_USER");
         String password = System.getenv("DUKASCOPY_DEMO_PASSWORD");
@@ -129,9 +155,9 @@ public final class DemoQuotes implements IStrategy {
                     Thread.sleep(500);
                 }
             } finally {
-                client.stopStrategy(id);
+                bridge.endSession();
+                if (client.getStartedStrategies().containsKey(id)) client.stopStrategy(id);
                 if (client.isConnected()) client.disconnect();
-                bridge.emit("gap," + System.currentTimeMillis());
             }
         }
     }
