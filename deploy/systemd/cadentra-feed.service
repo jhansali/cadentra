@@ -1,0 +1,18 @@
+[Unit]
+Description=Cadentra JForex demo quote bridge
+StartLimitIntervalSec=0
+
+[Service]
+User=cadentra
+Group=cadentra
+Environment=HOME=/var/lib/cadentra
+NoNewPrivileges=true
+PrivateTmp=true
+WorkingDirectory=/var/lib/cadentra
+ExecStart=/var/lib/cadentra/.venv/bin/python -m trading_engine.hybrid_forward feed
+Restart=always
+RestartSec=15
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
