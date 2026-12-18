@@ -1,0 +1,19 @@
+[Unit]
+Description=Cadentra parallel Gemini New York-close paper replay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cadentra
+Group=cadentra
+Environment=HOME=/var/lib/cadentra
+NoNewPrivileges=true
+PrivateTmp=true
+WorkingDirectory=/var/lib/cadentra
+ExecStart=/var/lib/cadentra/.venv/bin/python -m trading_engine.gemini_ny_shadow --follow
+Restart=on-failure
+RestartSec=60
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

@@ -46,3 +46,18 @@ Check the trial from a separate Terminal with `.venv/bin/python -m trading_engin
 For the initial history gap the runner uses the published Dukascopy archive if the SDK candle backfill is delayed. The installed fallback lives in `runs/hybrid-forward/history-tools`. To install the fallback in a fresh checkout, run `npm install --prefix runs/hybrid-forward/history-tools --ignore-scripts --save-exact dukascopy-node@1.52.0`.
 
 Gemini uses actionable demo quotes during the first two minutes of the UTC date for entries. Claude uses the first eligible fresh practice quote within 45 seconds of its scheduled entry and attaches a stop to each order. Late or incomplete inputs can result in a skipped trade. At the 14-day cutoff the runner stops opening positions and closes any remaining trade when it can confirm the exit. The broker practice fills and local simulated fills provide two different kinds of execution evidence.
+
+## Parallel New York candle test
+
+The Gemini shadow rebuilds its standalone score over the last 60 completed calendar days with candles ending at 5 p.m. America/New_York. The existing UTC trial provides the control. The shadow has a separate $3,000 simulated balance, credits $2,000 monthly under the same deposit rule, and holds at most one position. It replays completed sessions from the original daily model, using the modeled spread, commission, financing and stops. Compare the shadow report with the UTC trial separately from Claude's practice fills. The replay records Gemini candidates and modeled prices. Actual bid/ask fills and the 60-day hybrid arbitration are outside this Gemini-only comparison.
+
+Build a seed from the recent contest reconstruction and run a score check from the repository root.
+
+```sh
+.venv/bin/python -m trading_engine.gemini_ny_shadow --import-seed /path/to/rebuilt-data
+.venv/bin/python -m trading_engine.gemini_ny_shadow
+```
+
+The seed and downloaded Dukascopy minute files live under `runs/gemini-ny-shadow/`. The archive can publish after the New York close. The shadow waits for the completed UTC source file and checks late-session coverage before scoring a session. It records the latest verified scoring date and the missing archive date when input is late.
+
+To run it beside the trial on the VM, install and start `deploy/systemd/cadentra-gemini-ny-shadow.service` after copying the seed CSV into the same run directory owned by the VM's `cadentra` account. The service reads the control trial's cutoff from its SQLite snapshot and writes the separate shadow score and paper results to `runs/gemini-ny-shadow/latest.json`. The first full session after activation begins the prospective replay.
