@@ -41,7 +41,8 @@ class Practice:
             raise PracticeUnavailable("Practice API response unavailable") from None
 
     def account_view(self):
-        return self.request(f"accounts/{self.account}")["account"]
+        result = self.request(f"accounts/{self.account}")
+        return result["account"] | {"lastTransactionID": result["lastTransactionID"]}
 
     def instruments(self):
         return {row["name"]: row for row in self.request(f"accounts/{self.account}/instruments")["instruments"]}
@@ -79,11 +80,26 @@ class Practice:
     def enter(self, params):
         return self.request(f"accounts/{self.account}/orders", {"order": params}, "POST")
 
-    def trade(self, identifier):
+    def _by_identifier(self, kind, identifier):
         if not (identifier.isdecimal() or (identifier.startswith("@hyb-") and identifier[5:].isalnum())):
-            raise ValueError("Invalid local trade identifier")
-        result = self.request(f"accounts/{self.account}/trades/{identifier}", allow_missing=True)
-        return result["trade"] if result else None
+            raise ValueError(f"Invalid local {kind} identifier")
+        result = self.request(f"accounts/{self.account}/{kind}s/{identifier}", allow_missing=True)
+        return result[kind] if result else None
+
+    def trade(self, identifier):
+        return self._by_identifier("trade", identifier)
+
+    def order(self, identifier):
+        return self._by_identifier("order", identifier)
+
+    def transactions_since(self, transaction_id):
+        if not transaction_id.isdecimal():
+            raise ValueError("Invalid practice transaction checkpoint")
+        return self.request(f"accounts/{self.account}/transactions/sinceid?id={transaction_id}")
+
+    def transaction_summary(self, start, end):
+        return self.request(f"accounts/{self.account}/transactions"
+                            f"?from={int(start.timestamp())}&to={int(end.timestamp())}")
 
     def close(self, identifier):
         if not identifier.isdecimal():

@@ -57,6 +57,14 @@ class Ledger:
                 self.db.execute("INSERT INTO events(time,type,details) VALUES(?,?,?)",
                                 (now_utc().isoformat(), kind, json.dumps(details, allow_nan=False)))
 
+    def entry_reserved_at(self, client_id):
+        row = self.db.execute(
+            "SELECT time, details FROM events WHERE type='claude_entry_reserved' ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row is not None and json.loads(row[1])["order"]["clientExtensions"]["id"] == client_id:
+            return datetime.fromisoformat(row[0])
+        return None
+
     def close(self):
         self.db.close()
         self.lock.close()
@@ -99,6 +107,51 @@ class Forward:
         self.s = ledger.state
         self.end = datetime.fromisoformat(self.s["end"])
 
+    def recover_opening(self, slot, account, now):
+        """Return a located trade or broker evidence that the entry did not fill."""
+        order = self.broker.order("@" + slot["client_id"])
+        flat_unchanged = available(account) and float(account["balance"]) == slot["practice_before"]
+        if order is not None:
+            if (order["instrument"] != slot["market"] or float(order["units"]) != -slot["units"]
+                    or order["type"] != "MARKET" or order["timeInForce"] != "FOK"):
+                raise ValueError("Practice order does not match the persisted entry")
+            if order["state"] == "FILLED" and order.get("tradeOpenedID"):
+                return self.broker.trade(order["tradeOpenedID"]), None
+            if order["state"] == "CANCELLED" and flat_unchanged:
+                return None, "broker_cancelled"
+            return None, None
+
+        # A missing lookup is ambiguous while the attempt could still be active.
+        # After the intended exit, require an unchanged flat account and agree
+        # with the broker's transaction history before releasing the reservation.
+        checkpoint = account.get("lastTransactionID")
+        if (not flat_unchanged or not checkpoint or slot.get("deadline") is None
+                or now.timestamp() * 1000 <= slot["deadline"]):
+            return None, None
+        before = slot.get("practice_transaction_id")
+        if before is None:
+            reserved = self.ledger.entry_reserved_at(slot["client_id"])
+            if reserved is None:
+                return None, None
+            history = self.broker.transaction_summary(reserved - timedelta(seconds=1), now)
+            if history["lastTransactionID"] == checkpoint and history["count"] == 0 and not history["pages"]:
+                return None, "no_broker_transaction"
+            return None, None
+
+        history = self.broker.transactions_since(before)
+        if history["lastTransactionID"] != checkpoint:
+            return None, None
+        transactions = history["transactions"]
+        if not transactions and before == checkpoint:
+            return None, "no_broker_transaction"
+        matching = [row for row in transactions if (row.get("clientExtensions") or {}).get("id")
+                    == slot["client_id"] or row.get("clientOrderID") == slot["client_id"]]
+        if matching and all(row["type"] == "MARKET_ORDER_REJECT"
+                            and row.get("rejectReason") not in {None, "CLIENT_ORDER_ID_ALREADY_EXISTS"}
+                            for row in matching):
+            return None, "broker_rejected"
+        return None, None
+
     def reconcile(self, account, now):
         slot = self.s["slot"]
         if not slot or slot["strategy"] == "gemini":
@@ -106,6 +159,13 @@ class Forward:
                 raise PracticeUnavailable("Unexpected practice order or position blocks entries")
             return
         trade = self.broker.trade(slot.get("trade_id", "@" + slot["client_id"]))
+        if trade is None and slot["phase"] == "opening":
+            trade, no_fill = self.recover_opening(slot, account, now)
+            if no_fill:
+                self.s["slot"] = None
+                self.ledger.save("claude_entry_reconciled_no_fill", market=slot["market"], reason=no_fill,
+                                 transaction_checkpoint=account.get("lastTransactionID"))
+                return
         if trade is None:
             raise PracticeUnavailable("Practice entry unresolved; its budget remains reserved")
         if (trade["instrument"] != slot["market"] or
@@ -196,7 +256,8 @@ class Forward:
                       positionFill="OPEN_ONLY", priceBound=bound, stopLossOnFill={"price": stop_price},
                       clientExtensions={"id": client_id}, tradeClientExtensions={"id": client_id})
         self.s["slot"] = dict(strategy="claude", phase="opening", market=instrument, client_id=client_id,
-                              units=units, deadline=deadline, practice_before=float(account["balance"]))
+                              units=units, deadline=deadline, practice_before=float(account["balance"]),
+                              practice_transaction_id=account["lastTransactionID"])
         self.ledger.save("claude_entry_reserved", order=params)
         result = self.broker.enter(params)
         if "orderRejectTransaction" in result or "orderCancelTransaction" in result:

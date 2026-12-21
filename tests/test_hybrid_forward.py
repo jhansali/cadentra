@@ -1,8 +1,8 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from trading_engine.hybrid_forward import Forward, Ledger, deposits_due
 from trading_engine.hybrid_forward_feed import Feed
@@ -30,6 +30,7 @@ class ForwardTest(TestCase):
                 account = {"currency": "USD", "balance": "100001", "trades": [], "orders": []}
                 now = datetime(2026, 12, 10, tzinfo=UTC)
                 broker.trade.return_value = None
+                broker.order.return_value = None
                 with self.assertRaisesRegex(PracticeUnavailable, "remains reserved"):
                     forward.reconcile(account, now)
                 self.assertEqual(ledger.state["slot"]["phase"], "opening")
@@ -47,6 +48,102 @@ class ForwardTest(TestCase):
                 self.assertAlmostEqual(ledger.state["cash"], 3000.965)
             finally:
                 ledger.close()
+
+    def opening_fixture(self, *, checkpoint="42"):
+        now = datetime(2026, 12, 21, 17, tzinfo=UTC)
+        slot = {"strategy": "claude", "phase": "opening", "market": "EUR_USD", "client_id": "hyb-a1",
+                "units": 1000, "practice_before": 100_000.0,
+                "deadline": int((now - timedelta(hours=1)).timestamp() * 1000)}
+        if checkpoint is not None:
+            slot["practice_transaction_id"] = checkpoint
+        account = {"currency": "USD", "balance": "100000.0", "trades": [], "orders": [],
+                   "lastTransactionID": "42"}
+        broker = Mock()
+        broker.trade.return_value = None
+        broker.order.return_value = None
+        forward = Forward.__new__(Forward)
+        forward.s = {"cash": 3000.0, "slot": slot}
+        forward.ledger = Mock()
+        forward.broker = broker
+        return forward, account, now
+
+    def test_expired_entry_without_broker_transactions_releases_slot(self):
+        forward, account, now = self.opening_fixture()
+        forward.broker.transactions_since.return_value = {"lastTransactionID": "42", "transactions": []}
+        forward.reconcile(account, now)
+        self.assertIsNone(forward.s["slot"])
+        self.assertEqual(forward.s["cash"], 3000)
+        forward.broker.order.assert_called_once_with("@hyb-a1")
+        forward.broker.transactions_since.assert_called_once_with("42")
+        forward.ledger.save.assert_called_once_with("claude_entry_reconciled_no_fill", market="EUR_USD",
+                                                    reason="no_broker_transaction", transaction_checkpoint="42")
+        forward.broker.enter.assert_not_called()
+        forward.broker.close.assert_not_called()
+
+    def test_legacy_entry_uses_its_audit_timestamp_after_restart(self):
+        forward, account, now = self.opening_fixture(checkpoint=None)
+        reserved = now - timedelta(hours=5)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "trial.sqlite3"
+            ledger = Ledger(path)
+            ledger.state = forward.s
+            with patch("trading_engine.hybrid_forward.now_utc", return_value=reserved):
+                ledger.save("claude_entry_reserved", order={"clientExtensions": {"id": "hyb-a1"}})
+            ledger.close()
+            ledger = Ledger(path)
+            try:
+                forward.ledger, forward.s = ledger, ledger.state
+                forward.broker.transaction_summary.return_value = {"lastTransactionID": "42", "count": 0,
+                                                                    "pages": []}
+                forward.reconcile(account, now)
+                forward.broker.transaction_summary.assert_called_once_with(reserved - timedelta(seconds=1), now)
+                self.assertIsNone(ledger.state["slot"])
+                self.assertEqual(ledger.state["cash"], 3000)
+            finally:
+                ledger.close()
+
+    def test_unexpired_entry_does_not_release_on_missing_records(self):
+        forward, account, now = self.opening_fixture()
+        forward.s["slot"]["deadline"] = int((now + timedelta(minutes=1)).timestamp() * 1000)
+        with self.assertRaises(PracticeUnavailable):
+            forward.reconcile(account, now)
+        self.assertIsNotNone(forward.s["slot"])
+        forward.broker.transactions_since.assert_not_called()
+
+    def test_disagreeing_account_and_transaction_views_keep_the_reservation(self):
+        forward, account, now = self.opening_fixture()
+        forward.broker.transactions_since.return_value = {"lastTransactionID": "43", "transactions": []}
+        with self.assertRaises(PracticeUnavailable):
+            forward.reconcile(account, now)
+        self.assertIsNotNone(forward.s["slot"])
+        forward.ledger.save.assert_not_called()
+
+    def test_matching_reject_releases_but_other_activity_keeps_the_reservation(self):
+        forward, account, now = self.opening_fixture()
+        account["lastTransactionID"] = "43"
+        reject = {"type": "MARKET_ORDER_REJECT", "clientExtensions": {"id": "hyb-other"},
+                  "rejectReason": "MARKET_HALTED"}
+        forward.broker.transactions_since.return_value = {"lastTransactionID": "43", "transactions": [reject]}
+        with self.assertRaises(PracticeUnavailable):
+            forward.reconcile(account, now)
+        reject["clientExtensions"]["id"] = "hyb-a1"
+        forward.reconcile(account, now)
+        self.assertIsNone(forward.s["slot"])
+        forward.ledger.save.assert_called_once_with("claude_entry_reconciled_no_fill", market="EUR_USD",
+                                                    reason="broker_rejected", transaction_checkpoint="43")
+
+    def test_filled_order_recovers_trade_by_numeric_id(self):
+        forward, account, now = self.opening_fixture()
+        forward.broker.order.return_value = {"instrument": "EUR_USD", "units": "-1000", "type": "MARKET",
+                                             "timeInForce": "FOK", "state": "FILLED", "tradeOpenedID": "50"}
+        forward.broker.trade.side_effect = [None, {"id": "50", "instrument": "EUR_USD", "initialUnits": "-1000",
+                                                  "state": "CLOSED", "realizedPL": "1.00"}]
+        account["balance"] = "100001"
+        forward.reconcile(account, now)
+        self.assertIsNone(forward.s["slot"])
+        self.assertAlmostEqual(forward.s["cash"], 3000.965)
+        self.assertEqual([call.args[0] for call in forward.broker.trade.call_args_list], ["@hyb-a1", "50"])
+        forward.broker.transactions_since.assert_not_called()
 
     def test_monthly_credit_is_due_once_within_the_trial(self):
         state = {"start": "2026-12-25T02:00:00+00:00", "end": "2027-01-08T02:00:00+00:00",
