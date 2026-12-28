@@ -1,4 +1,20 @@
-# Two-week hybrid paper trial
+# Hybrid paper trading
+
+## Continuous VM operation
+
+After a completed trial, back up the SQLite ledger with SQLite's backup API.
+The VM unit runs `python -m trading_engine.hybrid_forward continuous` against
+the same ledger. It requires the original account, a flat completed trial and
+a successful preflight for the first transition. It records `paper_resumed`
+once and preserves exact cash, prior deposits, decisions and event history.
+The original `end` remains the trial and NY shadow cutoff. With `continuous`
+true there is no automatic trading cutoff. The $2,000 virtual deposits continue
+on the first of each month at midnight UTC. Restart with the same directory
+to recover pending orders or positions. Check `status` and the service journal.
+Renew demo credentials when required. Before a planned shutdown, confirm
+the slot is empty and the practice account has no open orders or positions.
+
+## Initial two-week trial
 
 ## Trial settings
 

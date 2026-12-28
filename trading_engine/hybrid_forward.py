@@ -74,9 +74,29 @@ def available(view):
     return view["currency"] == "USD" and not view["trades"] and not view["orders"]
 
 
+def paper_deadline(state):
+    # Keep the original end timestamp for the finite trial and its NY shadow.
+    if state.get("continuous"):
+        return datetime.max.replace(tzinfo=UTC)
+    return datetime.fromisoformat(state["end"])
+
+
+def resume_continuous(ledger, feed, broker, shadow):
+    state = ledger.state
+    if state.get("continuous"):
+        return  # Normal restart. Forward reconciles any pending or open slot.
+    if not state.get("complete") or state["slot"] is not None:
+        raise ValueError("Continuous mode requires a completed flat trial")
+    if tuple(state["feed_identity"]) != feed.identity or feed.offset < state["feed_offset"]:
+        raise ValueError("Original quote log missing or truncated")
+    check = preflight(broker, feed, shadow)
+    state.update(continuous=True, complete=False, feed_offset=feed.offset)
+    ledger.save("paper_resumed", cash=state["cash"], trial_end=state["end"], **check)
+
+
 def deposits_due(state, through):
     start = datetime.fromisoformat(state["start"])
-    end = datetime.fromisoformat(state["end"])
+    end = paper_deadline(state)
     first = start.date().replace(day=1)
     while utc_start(first) <= through and utc_start(first) < end:
         if utc_start(first) > start and first.isoformat() not in state["deposits"]:
@@ -105,7 +125,7 @@ class Forward:
         self.ledger, self.broker, self.feed, self.shadow = ledger, broker, feed, shadow
         self.instruments = instruments
         self.s = ledger.state
-        self.end = datetime.fromisoformat(self.s["end"])
+        self.end = paper_deadline(self.s)
 
     def recover_opening(self, slot, account, now):
         """Return a located trade or broker evidence that the entry did not fill."""
@@ -445,7 +465,7 @@ async def loop(forward):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("feed", "check", "run", "status"))
+    parser.add_argument("action", choices=("feed", "check", "run", "continuous", "status"))
     parser.add_argument("--directory", type=Path, default=Path("runs/hybrid-forward"))
     parser.add_argument("--maven-cache", type=Path, default=Path("runs/hybrid-forward/maven-cache"))
     parser.add_argument("--from-day", default="2026-12-08", type=date.fromisoformat)
@@ -480,7 +500,7 @@ def main():
         if not row:
             raise ValueError("The trial has not started")
         state = json.loads(row[0])
-        print(json.dumps({k: state.get(k) for k in ("start", "end", "cash", "slot", "deposits", "complete")},
+        print(json.dumps({k: state.get(k) for k in ("start", "end", "cash", "slot", "deposits", "complete", "continuous")},
                          indent=2))
         return
     broker = Practice(Path(".env.oanda"))
@@ -493,10 +513,14 @@ def main():
     if args.action == "check":
         print(json.dumps(preflight(broker, feed, shadow), indent=2))
         return
+    if args.action == "continuous" and not db.is_file():
+        raise ValueError("Continuous mode requires the existing paper ledger")
     ledger = Ledger(db)
     try:
         account_key = hashlib.sha256(broker.account.encode()).hexdigest()
         if ledger.state is None:
+            if args.action == "continuous":
+                raise ValueError("Missing paper snapshot")
             check = preflight(broker, feed, shadow)
             now = now_utc()
             ledger.state = dict(start=now.isoformat(), end=(now + LENGTH).isoformat(), cash=START_CASH,
@@ -505,9 +529,10 @@ def main():
             ledger.save("trial_started", **check)
         if ledger.state["account_key"] != account_key:
             raise ValueError("The practice account differs from the saved trial")
-        # Reload from the beginning on resume to rebuild bars and retain every
-        # risk event after the durable byte cursor.
-        live_feed = Feed(quote_path)
+        if args.action == "continuous":
+            resume_continuous(ledger, feed, broker, shadow)
+        # Only a held position needs risk events replayed since the durable cursor.
+        live_feed = Feed(quote_path) if ledger.state["slot"] else feed
         shadow.feed = live_feed
         forward = Forward(ledger, broker, live_feed, shadow, instruments)
         asyncio.run(loop(forward))

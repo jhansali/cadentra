@@ -1,5 +1,5 @@
 [Unit]
-Description=Cadentra two-week paper trial
+Description=Cadentra continuous paper trading
 Wants=cadentra-feed.service
 After=cadentra-feed.service
 StartLimitIntervalSec=0
@@ -11,7 +11,7 @@ Environment=HOME=/var/lib/cadentra
 NoNewPrivileges=true
 PrivateTmp=true
 WorkingDirectory=/var/lib/cadentra
-ExecStart=/var/lib/cadentra/.venv/bin/python -m trading_engine.hybrid_forward run
+ExecStart=/var/lib/cadentra/.venv/bin/python -m trading_engine.hybrid_forward continuous
 Restart=on-failure
 RestartSec=15
 UMask=0077

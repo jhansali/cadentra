@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from trading_engine.hybrid_forward import Forward, Ledger, deposits_due
+from trading_engine.hybrid_forward import Forward, Ledger, deposits_due, resume_continuous
 from trading_engine.hybrid_forward_feed import Feed
 from trading_engine.hybrid_practice_broker import PracticeUnavailable
 
@@ -163,3 +163,55 @@ class ForwardTest(TestCase):
             self.assertEqual([event[3][2] for event in events], [97])
             self.assertIsNone(feed.session)
             self.assertIsNone(feed.fresh("US500", datetime.fromtimestamp(1.003, UTC)))
+
+
+class ContinuousTest(TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "trial.sqlite3"
+        self.ledger = Ledger(self.path)
+        self.addCleanup(lambda: self.ledger.close())
+        self.ledger.state = dict(start="2026-12-10T00:00:00+00:00", end="2026-12-24T00:00:00+00:00",
+                                 complete=True, slot=None, cash=3056.585525, deposits=[],
+                                 feed_identity=[1, 2], feed_offset=25, decided=["prior"])
+        self.ledger.save("trial_complete")
+        self.feed = Mock(identity=(1, 2), offset=50)
+
+    @patch("trading_engine.hybrid_forward.preflight", return_value={})
+    def test_resume_preserves_cash_and_restart_preserves_reservation(self, check):
+        jan = datetime(2027, 1, 1, tzinfo=UTC)
+        self.assertEqual(list(deposits_due(self.ledger.state, jan)), [])
+        resume_continuous(self.ledger, self.feed, None, None)
+        self.ledger.close()
+        self.ledger = Ledger(self.path)
+        state = self.ledger.state
+        self.assertFalse(state["complete"])
+        self.assertEqual(state["cash"], 3056.585525)
+        self.assertEqual(state["decided"], ["prior"])
+        self.assertGreater(Forward(self.ledger, None, self.feed, None, {}).end, jan)
+        self.assertEqual(list(deposits_due(state, jan)), ["2027-01-01"])
+        state["deposits"].append("2027-01-01")
+        state["slot"] = {"phase": "opening"}
+        self.feed.offset = 100
+        resume_continuous(self.ledger, self.feed, None, None)
+        self.assertEqual(state["slot"]["phase"], "opening")
+        self.assertEqual(state["feed_offset"], 50)
+        self.assertEqual(list(deposits_due(state, jan)), [])
+        check.assert_called_once()
+        self.assertEqual(self.ledger.db.execute("SELECT type FROM events ORDER BY id").fetchall(),
+                         [("trial_complete",), ("paper_resumed",)])
+
+    def test_refuse_unsafe_transition(self):
+        for change in ({"complete": False}, {"slot": {"phase": "open"}},
+                       {"feed_offset": 60}, {"feed_identity": [1, 3]}):
+            with self.subTest(change=change):
+                self.ledger.state = self.ledger.state | change
+                with self.assertRaises(ValueError):
+                    resume_continuous(self.ledger, self.feed, None, None)
+                self.ledger.state.update(complete=True, slot=None, feed_offset=25, feed_identity=[1, 2])
+        with patch("trading_engine.hybrid_forward.preflight", side_effect=PracticeUnavailable("offline")):
+            with self.assertRaises(PracticeUnavailable):
+                resume_continuous(self.ledger, self.feed, None, None)
+        self.assertTrue(self.ledger.state["complete"])
+        self.assertNotIn("continuous", self.ledger.state)
