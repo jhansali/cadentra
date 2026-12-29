@@ -114,13 +114,17 @@ def fx_shadow_signal(rule, day, candles):
 
 
 class Shadows:
-    def __init__(self, feed, broker, root=ROOT, baseline=BASELINE, fx_seed=FX_SEED, ny_candles=NY_CANDLES):
+    def __init__(self, feed, broker, root=ROOT, baseline=BASELINE, fx_seed=FX_SEED, ny_candles=NY_CANDLES, archive=None):
         self.feed, self.broker = feed, broker
         self.base_bars = load_ny_bars(ny_candles)
         paths = list(root.glob("usdjpy-m5-bid-*.csv"))
         if len(paths) != 1:
             raise ValueError("Expected one historical USD/JPY bid file")
         self.base_jpy = jpy_closes(paths[0])
+        if archive is not None:
+            # Currency conversion only. UTC D1 bars must never enter the NY history.
+            for path in sorted(archive.glob("usdjpy-m5-bid-*.csv")):
+                self.base_jpy.update(jpy_closes(path))
         self.base_end = min(max(bars) for bars in self.base_bars.values())
         rows = list(read_rows(baseline))
         self.first = date.fromisoformat(rows[0]["date"])
@@ -130,8 +134,7 @@ class Shadows:
                 sum(d < self.first for d in series) < 21 for series in self.base_bars.values()):
             raise ValueError("New York seed must cover the ranked baseline and ATR warmup")
         self.deposits = {date.fromisoformat(row["date"]): float(row["deposit_usd"]) for row in rows}
-        # The bridge supplies all subsequent sessions and their matching yen rates.
-        self.base_end = self.through
+        # Keep the entire validated seed. Replay and signals use only completed dates.
         self.base_bars = {name: {d: b for d, b in series.items() if d <= self.base_end}
                           for name, series in self.base_bars.items()}
         # Never splice a New York mark onto the old UTC return series.

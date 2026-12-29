@@ -83,8 +83,8 @@ class GeminiRollTest(TestCase):
             seed = root / 'ny.csv'
             seed.write_text('market,date,open,high,low,close\n' + ''.join(
                 f'{m},{d},100,101,99,100\n' for m in MARKETS
-                for d in (first+i*DAY for i in range(-50,61)) if d.weekday()<5))
-            self.assertEqual(max(load_ny_bars(seed)['JP225']), dates[-1])
+                for d in (first+i*DAY for i in range(-50,62)) if d.weekday()<5))
+            self.assertEqual(max(load_ny_bars(seed)['JP225']), dates[-1] + DAY)
             baseline = root / 'baseline.csv'
             baseline.write_text('date,deposit_usd,claude_only,gemini_one_position\n' + ''.join(
                 f'{d},0,3000,{3000 + i*100}\n' for i,d in enumerate(dates)))
@@ -93,6 +93,10 @@ class GeminiRollTest(TestCase):
             fx.write_text(json.dumps(dict(history_through_utc=str(dates[-1]),
                                          rules={tag:dict(shadow_results=[]) for tag in SHORTS})))
             shadow = Shadows(self.feed, None, root, baseline, fx, seed)
+            self.feed.completed = set()
+            shadow.ensure_day(dates[-1] + DAY)
+            with self.assertRaises(PracticeUnavailable):
+                shadow.ensure_day(dates[-1] + 2*DAY)
             self.assertEqual(shadow.score(), (0, 0))
             self.assertEqual(shadow.gemini_last, 3000)
             self.assertEqual(len(shadow.factors["gemini_one_position"]), 60)

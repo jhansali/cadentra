@@ -16,7 +16,7 @@ from uuid import uuid4
 from .claude_gemini import SHORTS
 from .forex_clock import BAR_MS, COMMISSION, utc_ms
 from .gemini_ibs import (
-    DAY, FINANCING_PER_DAY, LEVERAGE_LIMIT, MARKETS, NY_CANDLES, RISK_FRACTION,
+    DAY, FINANCING_PER_DAY, LEVERAGE_LIMIT, MARKETS, NY_CANDLES, RISK_FRACTION, load_ny_bars,
     SIZE_LIMIT, session_day, session_open,
 )
 from .hybrid_forward_feed import Feed, Shadows, SYMBOLS, eligible_rule, utc_start
@@ -476,11 +476,14 @@ def main():
     parser.add_argument("--directory", type=Path, default=Path("runs/hybrid-forward"))
     parser.add_argument("--maven-cache", type=Path, default=Path("runs/hybrid-forward/maven-cache"))
     parser.add_argument("--ny-candles", type=Path, default=NY_CANDLES)
-    parser.add_argument("--from-day", default="2026-12-08", type=date.fromisoformat)
+    parser.add_argument("--from-day", type=date.fromisoformat)
     args = parser.parse_args()
     os.umask(0o077)
     quote_path = args.directory / "quotes.csv"
     if args.action == "feed":
+        if args.from_day is None:
+            seed = load_ny_bars(args.ny_candles)
+            args.from_day = min(max(series) for series in seed.values()) + DAY
         env = feed_env(Path(".env.dukascopy"))
         path = quote_path.resolve()
         if " " in str(path):
@@ -517,7 +520,7 @@ def main():
         raise ValueError("Both Claude pairs must be available in OANDA practice")
     feed = Feed(quote_path)
     feed.read()
-    shadow = Shadows(feed, broker, ny_candles=args.ny_candles)
+    shadow = Shadows(feed, broker, ny_candles=args.ny_candles, archive=args.directory / "archive")
     if args.action == "check":
         print(json.dumps(preflight(broker, feed, shadow), indent=2))
         return
