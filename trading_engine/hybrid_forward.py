@@ -6,17 +6,19 @@ import fcntl
 import hashlib
 import json
 import os
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from math import floor, isfinite
 from pathlib import Path
 import sqlite3
 import sys
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from .claude_gemini import SHORTS
 from .forex_clock import BAR_MS, COMMISSION, utc_ms
-from .gemini_ibs import DAY, MARKETS, RISK_FRACTION, SIZE_LIMIT, LEVERAGE_LIMIT, FINANCING_PER_DAY
+from .gemini_ibs import (
+    DAY, FINANCING_PER_DAY, LEVERAGE_LIMIT, MARKETS, NY_CANDLES, RISK_FRACTION,
+    SIZE_LIMIT, session_day, session_open,
+)
 from .hybrid_forward_feed import Feed, Shadows, SYMBOLS, eligible_rule, utc_start
 from .hybrid_practice_broker import Practice, PracticeUnavailable
 
@@ -296,12 +298,13 @@ class Forward:
         return self.rate if name == "JP225" else 1.0
 
     def gemini_entry(self, now, bars, account):
-        day = now.date()
+        day = session_day(now)
+        opening = session_open(day)
         if day.weekday() >= 5 or day.isoformat() in self.s["gemini_days"]:
             return
-        if not 0 <= (now - utc_start(day)).total_seconds() < OPEN_WINDOW_SECONDS:
+        if not 0 <= (now - opening).total_seconds() < OPEN_WINDOW_SECONDS:
             return
-        if not self.feed.session or self.feed.session >= int(utc_start(day).timestamp() * 1000):
+        if not self.feed.session or self.feed.session >= int(opening.timestamp() * 1000):
             return
         claude_score, gemini_score = self.shadow.score()
         if claude_score > gemini_score and any(
@@ -317,7 +320,7 @@ class Forward:
             if not (strength > .8 if name == "XAUUSD" else strength < .2):
                 continue
             quote = self.feed.fresh(name, now)
-            if quote is None or quote[0] < utc_start(day).timestamp() * 1000:
+            if quote is None or quote[0] < opening.timestamp() * 1000:
                 continue
             if not available(account):
                 return
@@ -357,20 +360,24 @@ class Forward:
             self.close_gemini(quote, "trial_end")
             return
         entry = date.fromisoformat(slot["day"])
-        held = sorted((day, bar) for day, bar in bars[name].items() if entry <= day < now.date())
+        # Charge each crossed close once, even when no tick arrives during maintenance.
+        day = entry
+        while day < session_day(now):
+            label = day.isoformat()
+            if day.weekday() < 5 and label not in slot["financed"]:
+                market = MARKETS[name]
+                multiplier = 3 if day.weekday() == market.triple_weekday else 1
+                cost = slot["units"] * quote[2] * self.jpy_rate(name) * FINANCING_PER_DAY * multiplier
+                self.s["cash"] -= cost
+                slot["financed"].append(label)
+                self.ledger.save("gemini_financing", market=name, amount=cost)
+            day += DAY
+        held = sorted((day, bar) for day, bar in bars[name].items()
+                      if entry <= day < session_day(now)
+                      and quote[0] >= session_open(day + DAY).timestamp() * 1000)
         if held and (len(held) >= 2 or (ibs(held[-1][1]) < .5 if name == "XAUUSD" else ibs(held[-1][1]) > .5)):
             self.close_gemini(quote, "daily_exit")
             return
-        ny = now.astimezone(ZoneInfo("America/New_York"))
-        label = ny.date().isoformat()
-        if (ny.weekday() < 5 and ny.time() >= time(17) and label not in slot["financed"]
-                and datetime.fromtimestamp(slot["event_ms"] / 1000, UTC) <= ny.replace(hour=17, minute=0, second=0, microsecond=0)):
-            market = MARKETS[name]
-            multiplier = 3 if ny.weekday() == market.triple_weekday else 1
-            cost = slot["units"] * quote[2] * self.jpy_rate(name) * FINANCING_PER_DAY * multiplier
-            self.s["cash"] -= cost
-            slot["financed"].append(label)
-            self.ledger.save("gemini_financing", market=name, amount=cost)
 
     def step(self):
         if self.s.get("complete"):
@@ -386,10 +393,10 @@ class Forward:
             self.s["deposits"].append(label)
             self.ledger.save("virtual_deposit", day=label, amount=MONTHLY)
         bars, jpy = self.shadow.gemini_inputs()
-        rates = [(d, rate) for d, rate in jpy.items() if d <= now.date()]
+        rates = [(d, rate) for d, rate in jpy.items() if d <= session_day(now)]
         latest, self.rate = max(rates, default=(date.min, 0))
         if self.s["slot"] and self.s["slot"]["strategy"] == "gemini":
-            if self.s["slot"]["market"] == "JP225" and (not self.rate or now.date() - latest > timedelta(days=4)):
+            if self.s["slot"]["market"] == "JP225" and (not self.rate or session_day(now) - latest > timedelta(days=4)):
                 raise PracticeUnavailable("Current yen conversion unavailable")
             self.gemini_risk(now, bars, events)
         self.s["feed_offset"] = self.feed.offset
@@ -403,19 +410,19 @@ class Forward:
             self.ledger.save("trial_complete", cash=self.s["cash"])
             return True
         if (not any(self.feed.fresh(market, now, seconds=60) for market in MARKETS)
-                or not self.rate or now.date() - latest > timedelta(days=4)):
+                or not self.rate or session_day(now) - latest > timedelta(days=4)):
             raise PracticeUnavailable("Gemini session or current yen conversion unavailable")
-        decision_day = now.date()
+        decision_day = session_day(now)
         self.shadow.advance(decision_day - DAY)
         now = now_utc()
-        if now >= self.end or now.date() != decision_day:
+        if now >= self.end or session_day(now) != decision_day:
             return
         bars, jpy = self.shadow.gemini_inputs()
         latest, self.rate = max((d, r) for d, r in jpy.items() if d <= decision_day)
-        if self.s.get("score_date") != now.date().isoformat():
-            self.s["score_date"] = now.date().isoformat()
+        if self.s.get("score_date") != decision_day.isoformat():
+            self.s["score_date"] = decision_day.isoformat()
             claude, gemini = self.shadow.score()
-            self.ledger.save("priority_mark", cash=self.s["cash"], claude=claude, gemini=gemini)
+            self.ledger.save("priority_mark", session_date=str(decision_day), cash=self.s["cash"], claude=claude, gemini=gemini)
         self.gemini_entry(now, bars, account)
         if not self.s["slot"]:
             for tag in SHORTS:
@@ -432,8 +439,8 @@ def preflight(broker, feed, shadow):
     missing = [market for market in MARKETS if feed.fresh(market, now, seconds=60) is None]
     if missing:
         raise ValueError("Missing fresh Gemini demo quotes for " + ", ".join(missing))
-    shadow.advance(now.date() - DAY)
-    return {"account": "OANDA practice", "gemini_quotes": list(MARKETS),
+    shadow.advance(session_day(now) - DAY)
+    return {"account": "OANDA practice", "gemini_close": "17:00 America/New_York", "gemini_quotes": list(MARKETS),
             "shadow_history_through": shadow.through.isoformat(), "priority_scores": shadow.score()}
 
 
@@ -468,6 +475,7 @@ def main():
     parser.add_argument("action", choices=("feed", "check", "run", "continuous", "status"))
     parser.add_argument("--directory", type=Path, default=Path("runs/hybrid-forward"))
     parser.add_argument("--maven-cache", type=Path, default=Path("runs/hybrid-forward/maven-cache"))
+    parser.add_argument("--ny-candles", type=Path, default=NY_CANDLES)
     parser.add_argument("--from-day", default="2026-12-08", type=date.fromisoformat)
     args = parser.parse_args()
     os.umask(0o077)
@@ -509,7 +517,7 @@ def main():
         raise ValueError("Both Claude pairs must be available in OANDA practice")
     feed = Feed(quote_path)
     feed.read()
-    shadow = Shadows(feed, broker, archive=args.directory / "archive")
+    shadow = Shadows(feed, broker, ny_candles=args.ny_candles)
     if args.action == "check":
         print(json.dumps(preflight(broker, feed, shadow), indent=2))
         return

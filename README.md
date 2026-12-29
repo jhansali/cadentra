@@ -1,6 +1,7 @@
 # Cadentra
 
 Cadentra runs the 60-day priority hybrid for Claude's forex shorts and Gemini's daily strategy.
+Gemini uses daily bid candles ending at 5 p.m. New York time. The paper runner checks fresh quotes at the 6 p.m. reopen. Historical replays and the rolling score use the same session labels. The New York seed is a local data file and is excluded from Git. See the [setup and migration notes](docs/HYBRID_FORWARD_TEST.md#new-york-session-setup).
 Install Python dependencies with `python3.12 -m pip install -r requirements.txt`.
 See the [hybrid paper trial guide](docs/HYBRID_FORWARD_TEST.md) for account checks, market data and launch.
 

@@ -15,7 +15,7 @@ from .forex_clock import (
     paper_return_bps, settlement_day,
 )
 from .forex_margin import OANDA_US_RATES, margin_fill
-from .gemini_ibs import DAY, MARKETS, evaluate, jpy_closes, load_bars, read_rows, record_csv, replay
+from .gemini_ibs import DAY, MARKETS, evaluate, jpy_closes, NY_CANDLES, load_ny_bars, session_open, read_rows, record_csv, replay
 
 
 SHORTS = {rule.tag: rule for rule in RULES}
@@ -126,14 +126,14 @@ def funded_performance(daily, deposits):
 
 
 def priority_schedule(claude_factors, gemini_factors, lookback, reserved, start):
-    """Score completed UTC days before allowing entries on the decision day."""
+    """Score completed session dates before allowing entries on the decision day."""
     claude_history = deque(maxlen=lookback)
     gemini_history = deque(maxlen=lookback)
     rows, claude_priority_days = [], set()
     previous = None
     for (day, claude_factor), (gemini_day, gemini_factor) in zip(claude_factors, gemini_factors, strict=True):
         if day != gemini_day or (previous is not None and day != previous + DAY):
-            raise ValueError("Shadow return histories must cover the same consecutive UTC days")
+            raise ValueError("Shadow return histories must cover the same consecutive calendar days")
         if day >= start:
             ready = len(claude_history) == lookback
             claude_score = prod(claude_history) - 1.0 if ready else None
@@ -256,15 +256,15 @@ def run_test(start, end, bars, jpy, nav, tapes, reserved, eligible, output, *, m
 
 
 def verify_no_overlap(gemini, claude, last):
-    def midnight(day):
-        return (day - date(1970, 1, 1)).days * 86_400_000
+    def opening_ms(day):
+        return int(session_open(day).timestamp() * 1000)
 
     intervals = [(row["entry_ms"], row["exit_confirmed_ms"]) for row in claude]
     for trade in gemini:
         end = trade.exit_day or (last + DAY)
         if trade.exit_reason in {"intraday_stop", "account_depleted"}:
             end += DAY
-        intervals.append((midnight(trade.entry_day), midnight(end)))
+        intervals.append((opening_ms(trade.entry_day), opening_ms(end)))
     intervals.sort()
     for (_, exit_), (entry, _) in zip(intervals, intervals[1:]):
         if exit_ > entry:
@@ -277,6 +277,7 @@ def main():
     parser.add_argument("--spy-nav", type=Path, required=True)
     parser.add_argument("--end", type=date.fromisoformat, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--ny-candles", type=Path, default=NY_CANDLES)
     parser.add_argument("--monthly-deposit", type=float, default=0.0,
                         help="Deposit this amount on the first of each month from 2021 onward")
     parser.add_argument("--priority-window-days", type=int, action="append", default=[],
@@ -297,29 +298,28 @@ def main():
     signals, gaps = opportunities(tapes)
     first = max(datetime.fromisoformat(row["first_utc"]).date() for row in audits.values())
     reserved, eligible = claude_schedule(signals, first, args.end)
-    bars = {}
-    for name, market in MARKETS.items():
-        path, = (args.data / "download").glob(f"{market.instrument}-d1-bid-*.csv")
-        bars[name], _ = load_bars(path, include_sundays=False)
+    bars = load_ny_bars(args.ny_candles)
+    for name in MARKETS:
         if max(bars[name]) < args.end:
             raise ValueError(f"{name} does not cover {args.end}")
     jpy = jpy_closes(args.data / audits["USDJPY"]["files"]["bid"]["file"])
     nav = {date.fromisoformat(row["date"]): (float(row["nav"]), float(row["distribution"]))
            for row in read_rows(args.spy_nav)}
     args.output.mkdir(parents=True)
-    assumption = dict(starting_equity_usd=START_CAPITAL,
+    assumption = dict(gemini_close="17:00 America/New_York", gemini_source=str(args.ny_candles),
+                      starting_equity_usd=START_CAPITAL,
                       monthly_deposit_from_2021_usd=args.monthly_deposit,
                       deposit_timing="First calendar day before orders. SPY deposits buy at the next published NAV.",
                       return_method="Daily time-weighted with deposits excluded.",
                       forex_inputs=audits,
                       forex_coverage={tag: gaps[tag] for tag in SHORTS},
-                      priority_first_available="Gemini has the first entry opportunity at each eligible UTC open.",
+                      priority_first_available="Gemini has the first entry opportunity at each eligible New York session open.",
                       priority_reserve_claude="Skip Gemini entries on a day with an enabled scheduled FX window.",
                       priority_windows_calendar_days=windows,
-                      adaptive_priority=("Compare prior completed UTC days of standalone Claude and single-position "
+                      adaptive_priority=("Compare prior completed session dates of standalone Claude and single-position "
                                          "Gemini time-weighted returns. Reserve Claude's scheduled window if it leads. "
                                          "Use first available for ties and before warmup. Seed 2021 with pre-2021 returns."),
-                      no_overlap="One open position total. D1 stops release the budget at the end of the UTC bar.",
+                      no_overlap="One open position total. D1 stops release the budget at the end of the New York bar.",
                       gemini_tie_order=list(MARKETS), claude_order_unit_cap=10_000_000,
                       claude_margin_rates=OANDA_US_RATES, original_sizing=True)
     (args.output / "assumptions.json").write_text(json.dumps(assumption, indent=2) + "\n")

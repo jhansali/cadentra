@@ -1,4 +1,4 @@
-"""Research replay of Revelio's Gemini daily IBS strategy on Dukascopy UTC candles."""
+"""Research replay of Revelio's Gemini daily IBS strategy on New York-close candles."""
 
 import argparse
 import csv
@@ -73,6 +73,42 @@ class Trade:
     net_usd: float | None = None
 
 
+NY_CANDLES = Path("runs/gemini-ny-2012-2026/candles.csv")
+ROLL = time(17)
+
+
+def session_day(stamp):
+    local = stamp.astimezone(NY)
+    return local.date() + DAY if local.time() >= ROLL else local.date()
+
+
+def cutoff(day):
+    return datetime.combine(day, ROLL, NY).astimezone(UTC)
+
+
+def session_open(day):
+    # Observed JForex reopening after the daily maintenance break.
+    return datetime.combine(day - DAY, time(18), NY).astimezone(UTC)
+
+
+def load_ny_bars(path):
+    """Session-ending dates from reconstructed New York bid candles."""
+    series = {name: {} for name in MARKETS}
+    for row in read_rows(path):
+        name, day = row["market"], date.fromisoformat(row["date"])
+        if name not in series or day.weekday() >= 5 or day in series[name]:
+            raise ValueError(f"Invalid or duplicate New York session {name} {day}")
+        bar = Bar(*(float(row[key]) for key in ("open", "high", "low", "close")))
+        if not (0 < bar.low <= min(bar.open, bar.close) <= max(bar.open, bar.close)
+                <= bar.high < float("inf")):
+            raise ValueError(f"Invalid New York candle {name} {day}")
+        if bar.high > bar.low:
+            series[name][day] = bar
+    if not all(series.values()):
+        raise ValueError("Missing New York market history")
+    return series
+
+
 def load_bars(path, include_sundays):
     bars = {}
     count = dict(rows=0, flat=0, weekend=0, retained=0)
@@ -103,7 +139,7 @@ def read_rows(path):
 
 
 def jpy_closes(path):
-    """Use the last USD/JPY bid as of 17:00 New York, effective the next UTC day."""
+    """Use the last USD/JPY bid as of 17:00 New York, effective for the following session."""
     rates = {}
     last_timestamp = -1
     for row in read_rows(path):
@@ -301,7 +337,9 @@ def evaluate(daily, trades, *, starting_equity=STARTING_EQUITY):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--daily-dir", type=Path, required=True)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument("--daily-dir", type=Path, help="Explicit legacy UTC comparison")
+    inputs.add_argument("--ny-candles", type=Path, default=NY_CANDLES)
     parser.add_argument("--jpy-bid", type=Path, required=True)
     parser.add_argument("--spy-nav", type=Path, required=True, help="CSV with date,nav,distribution")
     parser.add_argument("--start", type=date.fromisoformat, default=date(2012, 1, 1))
@@ -313,12 +351,20 @@ def main():
         parser.error("--start must be on or before --end")
 
     bars, coverage, sources = {}, {}, {"usd_jpy": args.jpy_bid, "spy": args.spy_nav}
-    for name, market in MARKETS.items():
-        matches = list(args.daily_dir.glob(f"{market.instrument}-d1-bid-*.csv"))
-        if len(matches) != 1:
-            raise ValueError(f"Expected one {market.instrument} daily file, found {matches}")
-        sources[name] = matches[0]
-        bars[name], coverage[name] = load_bars(matches[0], args.include_sundays)
+    if not args.daily_dir:
+        if args.include_sundays:
+            parser.error("--include-sundays requires legacy --daily-dir")
+        bars = load_ny_bars(args.ny_candles)
+        sources["ny_candles"] = args.ny_candles
+        coverage = {name: dict(retained=len(rows)) for name, rows in bars.items()}
+    else:
+        for name, market in MARKETS.items():
+            matches = list(args.daily_dir.glob(f"{market.instrument}-d1-bid-*.csv"))
+            if len(matches) != 1:
+                raise ValueError(f"Expected one {market.instrument} daily file, found {matches}")
+            sources[name] = matches[0]
+            bars[name], coverage[name] = load_bars(matches[0], args.include_sundays)
+    for name in MARKETS:
         if max(bars[name]) < args.end:
             raise ValueError(f"{name} does not cover the requested ending date")
     daily, trades, diagnostics = replay(bars, jpy_closes(args.jpy_bid), args.start, args.end)
@@ -350,8 +396,9 @@ def main():
                    market_specs={name: asdict(market) for name, market in MARKETS.items()},
                    risk_fraction=RISK_FRACTION, signal_size_limit=SIZE_LIMIT,
                    entry_leverage_limit=LEVERAGE_LIMIT, daily_financing=FINANCING_PER_DAY,
-                   roll_model="Weekday financing on remaining positions after stops, at UTC open bids.",
-                   limitations="UTC candles, synthetic ask, full fills, stop gaps at open, no broker margin call or slippage.")
+                   roll_model="Weekday financing on remaining positions after stops, at session open bids.",
+                   candle_close="UTC midnight" if args.daily_dir else "17:00 America/New_York",
+                   limitations="Synthetic ask, full fills, stop gaps at open, no broker margin call or slippage.")
     args.output.mkdir(parents=True)
     record_csv(args.output / "yearly.csv", ("year", "gemini_net_pct", "spy_total_return_pct"),
                ((year, value, spy_years[year]) for year, value in gemini_years.items()))

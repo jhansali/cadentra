@@ -15,12 +15,12 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from .claude_gemini import daily_return_factors
-from .gemini_ibs import Bar, DAY, MARKETS, NY, jpy_closes, read_rows, replay
+from .gemini_ibs import ROLL, cutoff, session_day, load_ny_bars, Bar, DAY, MARKETS, NY, jpy_closes, read_rows, replay
 from .hybrid_forward import MONTHLY, START_CASH, deposits_due, gemini_signal
 from .hybrid_forward_feed import BASELINE, ROOT
 
 MINUTE = timedelta(minutes=1)
-ROLL = time(17)
+
 LOOKBACK = 60
 MINUTE_ROW = struct.Struct(">5If")
 INSTRUMENTS = {name: market.instrument.upper() for name, market in MARKETS.items()} | {"USDJPY": "USDJPY"}
@@ -28,15 +28,6 @@ SEED_FIELDS = ("market", "date", "open", "high", "low", "close")
 ARCHIVE = "https://www.dukascopy.com/datafeed"
 # The index session ends at 16:15 New York. Gold and USD/JPY trade later.
 LAST_ACTIVITY = {"US500": time(16), "JP225": time(16), "XAUUSD": time(16, 45), "USDJPY": time(16, 45)}
-
-
-def session_day(stamp):
-    local = stamp.astimezone(NY)
-    return local.date() + DAY if local.time() >= ROLL else local.date()
-
-
-def cutoff(day):
-    return datetime.combine(day, ROLL, NY).astimezone(UTC)
 
 
 def days_between(first, last):
@@ -66,17 +57,7 @@ def import_seed(source, output):
 
 
 def load_seed(path):
-    bars = {market: {} for market in MARKETS}
-    for row in read_rows(path):
-        day = date.fromisoformat(row["date"])
-        series = bars[row["market"]]
-        if day.weekday() >= 5 or day in series:
-            raise ValueError("Duplicate or weekend New York seed session")
-        bar = checked_bar(row[field] for field in SEED_FIELDS[2:])
-        if bar.high > bar.low:
-            series[day] = bar
-    if not all(bars.values()):
-        raise ValueError("New York history seed is missing a market")
+    bars = load_ny_bars(path)
     # Start the minute rebuild from the last common session to avoid dropping
     # sessions when a market has a different last dated row.
     through = min(max(series) for series in bars.values())

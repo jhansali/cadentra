@@ -9,9 +9,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -57,38 +56,52 @@ public final class DemoQuotes implements IStrategy {
         emit("session," + System.currentTimeMillis());
         backfill.scheduleWithFixedDelay(() -> {
             try {
-                completeDays(LocalDate.now(ZoneOffset.UTC));
+                completeDays(Instant.now());
             } catch (Exception error) {
-                System.err.println("JForex UTC history is temporarily unavailable: "
+                System.err.println("JForex New York history is temporarily unavailable: "
                     + error.getClass().getSimpleName());
             }
         }, 0, 15, TimeUnit.SECONDS);
     }
 
-    private void completeDays(LocalDate today) throws JFException {
-        while (nextDay.isBefore(today)) {
+    static long cutoff(LocalDate day) {
+        return day.atTime(17, 0).atZone(NY).toInstant().toEpochMilli();
+    }
+
+    private void completeDays(Instant now) throws JFException {
+        // Label each session by its closing date. Never assume a fixed UTC offset.
+        while (cutoff(nextDay) + 60_000 <= now.toEpochMilli()) {
             LocalDate day = nextDay;
-            long start = day.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+            long start = cutoff(day.minusDays(1));
+            long end = cutoff(day);
             if (day.getDayOfWeek().getValue() <= 5) {
+                var records = new java.util.ArrayList<String>();
                 for (var market : MARKETS.entrySet()) {
                     if (market.getKey().equals(Instrument.USDJPY)) continue;
                     List<IBar> bars = history.getBars(market.getKey(), Period.ONE_MIN, OfferSide.BID,
-                        Filter.WEEKENDS, start, start + 86_400_000 - 60_000);
-                    if (!bars.isEmpty()) {
-                        double high = bars.stream().mapToDouble(IBar::getHigh).max().orElseThrow();
-                        double low = bars.stream().mapToDouble(IBar::getLow).min().orElseThrow();
-                        emit("bar," + market.getValue() + "," + day + "," + bars.get(0).getOpen()
-                            + "," + high + "," + low + "," + bars.get(bars.size() - 1).getClose());
+                        Filter.NO_FILTER, start, end - 60_000).stream()
+                        .filter(b -> b.getTime() >= start && b.getTime() < end)
+                        .filter(b -> b.getVolume() > 0 || b.getHigh() > b.getLow()).toList();
+                    if (bars.isEmpty()) {
+                        // Do not mark a delayed history response as a completed trading day.
+                        if (day.getDayOfYear() == 1 || (day.getMonthValue() == 12 && day.getDayOfMonth() == 25))
+                            continue;
+                        throw new JFException("Missing New York session for " + market.getValue() + " " + day);
                     }
+                    double high = bars.stream().mapToDouble(IBar::getHigh).max().orElseThrow();
+                    double low = bars.stream().mapToDouble(IBar::getLow).min().orElseThrow();
+                    records.add("ny_bar," + market.getValue() + "," + day + "," + bars.get(0).getOpen()
+                        + "," + high + "," + low + "," + bars.get(bars.size() - 1).getClose());
                 }
-                long jpyTime = day.atTime(LocalTime.of(16, 59)).atZone(NY).toInstant().toEpochMilli();
+                long jpyTime = end - 60_000;
                 List<IBar> prior = history.getBars(Instrument.USDJPY, Period.ONE_MIN, OfferSide.BID,
                     Filter.WEEKENDS, jpyTime, jpyTime);
                 if (!prior.isEmpty() && prior.get(0).getTime() == jpyTime) {
-                    emit("jpy," + day.plusDays(1) + "," + (1.0 / prior.get(0).getClose()));
+                    records.add("jpy," + day.plusDays(1) + "," + (1.0 / prior.get(0).getClose()));
                 }
+                for (String record : records) emit(record);
             }
-            emit("complete," + day);
+            emit("ny_complete," + day);
             nextDay = day.plusDays(1);
         }
     }
